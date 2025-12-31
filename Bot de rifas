@@ -1,0 +1,272 @@
+import json
+import random
+import logging
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
+
+# ========== CONFIGURAÇÃO ==========
+TOKEN = "8561386096:AAEiklu4tZiGeL-KdjeGlJlpBuCXL5W9soI"  # 👈 COLOCAR TOKEN AQUI!
+DATABASE_FILE = "rifas.json"
+PORCENTAGEM = 10
+
+logging.basicConfig(level=logging.INFO)
+print("🤖 Bot iniciando...")
+
+# ========== FUNÇÕES BÁSICAS ==========
+def carregar_dados():
+    try:
+        with open(DATABASE_FILE, 'r') as f:
+            return json.load(f)
+    except:
+        return {"rifas": {}, "usuarios": {}}
+
+def salvar_dados(dados):
+    with open(DATABASE_FILE, 'w') as f:
+        json.dump(dados, f, indent=2)
+
+# ========== COMANDOS ==========
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    await update.message.reply_text(
+        f"👋 Olá {user.first_name}!\n\n"
+        f"🎟️ *BOT DE RIFAS*\n\n"
+        f"Comandos:\n"
+        f"/nova - Criar rifa\n"
+        f"/minhas - Ver minhas rifas\n"
+        f"/ajuda - Ajuda",
+        parse_mode='Markdown'
+    )
+
+async def ajuda(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "🆘 *AJUDA*\n\n"
+        "/nova - Criar nova rifa\n"
+        "/minhas - Ver suas rifas\n"
+        f"Taxa: {PORCENTAGEM}% por venda",
+        parse_mode='Markdown'
+    )
+
+async def nova(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = str(update.effective_user.id)
+    
+    # Verificar se já está criando
+    if 'criando_rifa' in context.user_data:
+        await update.message.reply_text("Termine a rifa atual primeiro!")
+        return
+    
+    context.user_data['criando_rifa'] = True
+    context.user_data['etapa'] = 1
+    
+    await update.message.reply_text(
+        "🎟️ *CRIAR RIFA*\n\n"
+        "Digite o NOME da rifa:",
+        parse_mode='Markdown'
+    )
+
+async def minhas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = str(update.effective_user.id)
+    dados = carregar_dados()
+    
+    if user_id not in dados["usuarios"]:
+        await update.message.reply_text("Você não tem rifas ainda!")
+        return
+    
+    rifas = dados["usuarios"][user_id].get("rifas_criadas", [])
+    
+    if not rifas:
+        await update.message.reply_text("📭 Use /nova para criar sua primeira rifa!")
+        return
+    
+    texto = f"📋 *SUAS RIFAS* ({len(rifas)})\n\n"
+    
+    # Criar botões simples
+    keyboard = []
+    for rifa_id in rifas[:5]:  # Mostrar até 5
+        if rifa_id in dados["rifas"]:
+            rifa = dados["rifas"][rifa_id]
+            nome = rifa['nome'][:20] + "..." if len(rifa['nome']) > 20 else rifa['nome']
+            keyboard.append([InlineKeyboardButton(f"🎟️ {nome}", callback_data=f"ver_{rifa_id}")])
+    
+    keyboard.append([InlineKeyboardButton("➕ Nova Rifa", callback_data="criar_nova")])
+    
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text(texto, reply_markup=reply_markup)
+
+# ========== MANIPULAR MENSAGENS ==========
+async def mensagem_texto(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if 'criando_rifa' not in context.user_data:
+        return
+    
+    texto = update.message.text
+    etapa = context.user_data.get('etapa', 1)
+    user_id = str(update.effective_user.id)
+    
+    if etapa == 1:  # Nome
+        context.user_data['nome'] = texto
+        context.user_data['etapa'] = 2
+        await update.message.reply_text(f"✅ Nome: {texto}\n\nDigite o PREÇO por número (ex: 10.50):")
+    
+    elif etapa == 2:  # Preço
+        try:
+            preco = float(texto.replace(",", "."))
+            context.user_data['preco'] = preco
+            context.user_data['etapa'] = 3
+            await update.message.reply_text(f"✅ Preço: R$ {preco:.2f}\n\nDigite QUANTIDADE de números (ex: 100):")
+        except:
+            await update.message.reply_text("Preço inválido! Digite como: 10.50")
+    
+    elif etapa == 3:  # Quantidade
+        try:
+            qtd = int(texto)
+            context.user_data['quantidade'] = qtd
+            context.user_data['etapa'] = 4
+            await update.message.reply_text(f"✅ Quantidade: {qtd}\n\nDigite o PRÊMIO (ex: iPhone 15):")
+        except:
+            await update.message.reply_text("Quantidade inválida! Digite número inteiro.")
+    
+    elif etapa == 4:  # Prêmio
+        # SALVAR RIFA
+        dados = carregar_dados()
+        
+        rifa_id = f"{user_id}_{int(datetime.now().timestamp())}"
+        
+        dados["rifas"][rifa_id] = {
+            "nome": context.user_data['nome'],
+            "criador": user_id,
+            "criador_nome": update.effective_user.first_name,
+            "data": datetime.now().strftime("%d/%m/%Y %H:%M"),
+            "preco": context.user_data['preco'],
+            "quantidade": context.user_data['quantidade'],
+            "premio": texto,
+            "status": "ativa",
+            "numeros_vendidos": {}
+        }
+        
+        # Registrar usuário
+        if user_id not in dados["usuarios"]:
+            dados["usuarios"][user_id] = {"nome": update.effective_user.first_name, "rifas_criadas": []}
+        
+        dados["usuarios"][user_id]["rifas_criadas"].append(rifa_id)
+        
+        salvar_dados(dados)
+        
+        # Limpar dados temporários
+        for key in ['criando_rifa', 'etapa', 'nome', 'preco', 'quantidade']:
+            if key in context.user_data:
+                del context.user_data[key]
+        
+        # Mostrar sucesso
+        keyboard = [
+            [InlineKeyboardButton("👁️ Ver Rifa", callback_data=f"ver_{rifa_id}")],
+            [InlineKeyboardButton("⚙️ Configurar", callback_data=f"config_{rifa_id}")]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        
+        await update.message.reply_text(
+            f"🎉 *RIFA CRIADA!*\n\n"
+            f"✅ Pronto! Sua rifa foi criada.\n"
+            f"ID: {rifa_id[:10]}...\n\n"
+            f"Use os botões para gerenciar.",
+            parse_mode='Markdown',
+            reply_markup=reply_markup
+        )
+
+# ========== BOTÕES ==========
+async def botoes(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    
+    data = query.data
+    
+    if data.startswith("ver_"):
+        rifa_id = data[4:]
+        dados = carregar_dados()
+        
+        if rifa_id not in dados["rifas"]:
+            await query.edit_message_text("Rifa não encontrada!")
+            return
+        
+        rifa = dados["rifas"][rifa_id]
+        
+        texto = f"""
+🎟️ *{rifa['nome']}*
+
+📅 {rifa['data']}
+💰 R$ {rifa['preco']:.2f} por número
+🔢 {rifa['quantidade']} números
+🏆 {rifa['premio']}
+👤 {rifa['criador_nome']}
+"""
+        # Botões de ação
+        keyboard = [
+            [InlineKeyboardButton("🎫 Comprar Número", callback_data=f"comprar_{rifa_id}")],
+            [InlineKeyboardButton("🏁 Finalizar Rifa", callback_data=f"finalizar_{rifa_id}")],
+            [InlineKeyboardButton("↩️ Voltar", callback_data="voltar")]
+        ]
+        
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.edit_message_text(texto, parse_mode='Markdown', reply_markup=reply_markup)
+    
+    elif data.startswith("finalizar_"):
+        rifa_id = data[10:]
+        dados = carregar_dados()
+        
+        if rifa_id in dados["rifas"]:
+            dados["rifas"][rifa_id]["status"] = "finalizada"
+            salvar_dados(dados)
+            await query.edit_message_text("✅ Rifa finalizada! Agora pode realizar o sorteio.")
+    
+    elif data == "voltar":
+        user_id = str(query.from_user.id)
+        dados = carregar_dados()
+        
+        if user_id in dados["usuarios"]:
+            rifas = dados["usuarios"][user_id].get("rifas_criadas", [])
+            
+            keyboard = []
+            for rifa_id in rifas[:5]:
+                if rifa_id in dados["rifas"]:
+                    rifa = dados["rifas"][rifa_id]
+                    nome = rifa['nome'][:20] + "..." if len(rifa['nome']) > 20 else rifa['nome']
+                    keyboard.append([InlineKeyboardButton(f"🎟️ {nome}", callback_data=f"ver_{rifa_id}")])
+            
+            await query.edit_message_text(
+                f"📋 Suas Rifas ({len(rifas)}):",
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+    
+    elif data == "criar_nova":
+        await query.edit_message_text("Use /nova para criar uma rifa!")
+
+# ========== INICIAR BOT ==========
+def main():
+    # VERIFICAR TOKEN
+    if TOKEN == "SEU_TOKEN_AQUI":
+        print("❌ ERRO: Coloque seu token do BotFather!")
+        print("Como obter token:")
+        print("1. Telegram → @BotFather")
+        print("2. /newbot → Siga instruções")
+        print("3. Copie o token")
+        print("4. Cole no código (linha 9)")
+        return
+    
+    # CRIAR APLICAÇÃO
+    app = Application.builder().token(TOKEN).build()
+    
+    # ADICIONAR HANDLERS
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("ajuda", ajuda))
+    app.add_handler(CommandHandler("nova", nova))
+    app.add_handler(CommandHandler("minhas", minhas))
+    
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, mensagem_texto))
+    app.add_handler(CallbackQueryHandler(botoes))
+    
+    # INICIAR
+    print("✅ Bot configurado!")
+    print("🔄 Iniciando...")
+    app.run_polling()
+
+if __name__ == '__main__':
+    main()
